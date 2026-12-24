@@ -20,6 +20,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -35,17 +36,43 @@ NTFY_TOPIC = os.environ.get("NTFY_TOPIC", "CHANGE-ME-portzen-watch-8f3k2")
 
 BASE = "https://classes.colorado.edu"
 HEADERS = {
-    "User-Agent": "Mozilla/5.0 (personal seat watcher)",
-    "Content-Type": "application/json",
-    "Accept": "application/json, text/html",
+    "User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                   "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"),
+    "Accept": "application/json, text/javascript, */*; q=0.01",
+    "Referer": BASE + "/",
+    "Origin": BASE,
+    "X-Requested-With": "XMLHttpRequest",
 }
 
 
 def http(url, data=None):
-    body = json.dumps(data).encode() if data is not None else None
-    req = urllib.request.Request(url, data=body, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.read().decode("utf-8", "replace")
+    """GET a page (data=None) or POST the class-search API and parse the JSON.
+    CU's search JS sends URL-encoded JSON; plain JSON is tried as a fallback."""
+    if data is None:
+        req = urllib.request.Request(url, headers=HEADERS)
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return r.read().decode("utf-8", "replace")
+
+    raw = json.dumps(data)
+    attempts = [
+        (urllib.parse.quote(raw), "application/x-www-form-urlencoded; charset=UTF-8"),
+        (raw, "application/json"),
+    ]
+    problems = []
+    for body, ctype in attempts:
+        req = urllib.request.Request(url, data=body.encode(),
+                                     headers={**HEADERS, "Content-Type": ctype})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                status, text = r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            status, text = e.code, e.read().decode("utf-8", "replace")
+        try:
+            return json.loads(text)
+        except ValueError:
+            snippet = re.sub(r"\s+", " ", text[:400]) or "(empty response)"
+            problems.append(f"[{ctype.split(';')[0]}] HTTP {status}: {snippet}")
+    raise RuntimeError("CU didn't return JSON.\n  " + "\n  ".join(problems))
 
 
 def find_srcdb():
@@ -64,7 +91,9 @@ def search(srcdb):
     q = urllib.parse.quote(COURSE)
     data = {"other": {"srcdb": srcdb},
             "criteria": [{"field": "keyword", "value": COURSE}]}
-    res = json.loads(http(f"{BASE}/api/?page=fose&route=search&keyword={q}", data))
+    res = http(f"{BASE}/api/?page=fose&route=search&keyword={q}", data)
+    if res.get("fatal") or res.get("error"):
+        raise RuntimeError(f"CU search error: {res}")
     return [r for r in res.get("results", [])
             if r.get("code", "").upper().replace(" ", " ") == COURSE]
 
@@ -72,7 +101,7 @@ def search(srcdb):
 def details(srcdb, crn):
     data = {"group": f"code:{COURSE}", "key": f"crn:{crn}",
             "srcdb": srcdb, "matched": f"crn:{crn}"}
-    return json.loads(http(f"{BASE}/api/?page=fose&route=details", data))
+    return http(f"{BASE}/api/?page=fose&route=details", data)
 
 
 def strip_tags(s):
@@ -106,6 +135,8 @@ def notify(msg, title="Portzen aural skills seat OPEN"):
 def check(debug=False):
     """Return (is_open, message)."""
     srcdb = find_srcdb()
+    if debug:
+        print(f"using term code {srcdb}")
     sections = search(srcdb)
     if debug:
         print(f"term code {srcdb}: {len(sections)} {COURSE} sections")
