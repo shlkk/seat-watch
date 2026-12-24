@@ -1,0 +1,13 @@
+name: portzen-watch
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 portzen_watch.py --debug
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
